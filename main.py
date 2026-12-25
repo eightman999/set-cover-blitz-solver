@@ -3,6 +3,7 @@
 # accepts only strictly smaller covers, pruning on the larger of a
 # size bound and a packing bound, and memoizing the cheapest visit
 # to every uncovered remainder.
+# A remainder already visited no dearer is skipped: dearer never helps.
 import os
 import sys
 
