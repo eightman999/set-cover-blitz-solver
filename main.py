@@ -1,3 +1,8 @@
+# Approach: subsets are kept as integer bitmasks. A greedy cover
+# supplies the first best answer, then a depth-first branch and bound
+# accepts only strictly smaller covers, pruning on the larger of a
+# size bound and a packing bound, and memoizing the cheapest visit
+# to every uncovered remainder.
 import os
 import sys
 
