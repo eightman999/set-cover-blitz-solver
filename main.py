@@ -1,70 +1,77 @@
-# Approach: subsets are kept as integer bitmasks. A greedy cover
-# supplies the first best answer, then a depth-first branch and bound
-# accepts only strictly smaller covers, pruning on the larger of a
-# size bound and a packing bound, and memoizing the cheapest visit
-# to every uncovered remainder.
-# A remainder already visited no dearer is skipped: dearer never helps.
+# Exact minimum set cover over integer bitmasks.
+#
+# Pipeline per instance:
+#   1. Normalize the family: drop empty subsets and duplicates, then
+#      discard any subset fully contained in a larger kept one.
+#   2. If the union is not the whole universe the answer is -1.
+#   3. A greedy cover supplies an incumbent; depth-first branch and
+#      bound then hunts only for strictly smaller covers, pruning on a
+#      lower bound (max of a size bound and a packing bound) and on a
+#      memo of the cheapest visit to each remaining-uncovered bitmask.
 import os
 import sys
 
+sys.setrecursionlimit(10000)
 
-def minimum_cover(universe_size, raw_masks):
-    """Exact minimum set cover, searched from above.
 
-    A greedy pass sets a first best.  A depth-first search then looks
-    only for covers smaller than the best known, pruning branches
-    whose optimistic estimate cannot improve it, and remembering the
-    cheapest visit to each uncovered remainder.
-    """
-    full = (1 << universe_size) - 1
-    pool = []
-    seen_masks = set()
-    for m in raw_masks:
-        if m and m not in seen_masks:
-            seen_masks.add(m)
-            pool.append(m)
+def smallest_cover(universe_size, raw_masks):
+    """Minimum number of subsets covering 0..universe_size-1, else -1."""
+    target = (1 << universe_size) - 1
+
+    # Drop empty subsets and duplicates, preserving first-seen order.
+    distinct = list(dict.fromkeys(m for m in raw_masks if m))
+
     union = 0
-    for m in pool:
+    for m in distinct:
         union |= m
-    if union != full:
+    if union != target:
         return -1
-    pool.sort(key=lambda m: -m.bit_count())
+
+    # Biggest subsets first; a subset absorbed by an already-kept one
+    # (which is at least as large) can never be strictly needed.
+    distinct.sort(key=lambda m: -m.bit_count())
     masks = []
-    for m in pool:
-        if not any(m & other == m for other in masks):
+    for m in distinct:
+        if all(m & kept != m for kept in masks):
             masks.append(m)
-    holders = [[] for _ in range(universe_size)]
-    for index, m in enumerate(masks):
-        rest = m
-        while rest:
-            low = rest & -rest
-            holders[low.bit_length() - 1].append(index)
-            rest ^= low
+
+    # contain[e] -> indices of subsets holding element e.
+    contain = [[] for _ in range(universe_size)]
+    for idx, m in enumerate(masks):
+        bits = m
+        while bits:
+            low = bits & -bits
+            contain[low.bit_length() - 1].append(idx)
+            bits ^= low
+
+    # reach[e] -> every element a single subset can cover alongside e.
     reach = [0] * universe_size
     for element in range(universe_size):
         spread = 0
-        for index in holders[element]:
-            spread |= masks[index]
+        for idx in contain[element]:
+            spread |= masks[idx]
         reach[element] = spread
-    biggest = masks[0].bit_count()
-    branch_order = sorted(range(universe_size), key=lambda e: len(holders[e]))
 
-    uncovered = full
+    widest = masks[0].bit_count()
+    # Branch on the uncovered element with the fewest candidate subsets.
+    pick_order = sorted(range(universe_size), key=lambda e: len(contain[e]))
+
+    # Greedy incumbent.
+    open_bits = target
     best = 0
-    while uncovered:
-        pick = max(masks, key=lambda m: (m & uncovered).bit_count())
-        uncovered &= ~pick
+    while open_bits:
+        take = max(masks, key=lambda m: (m & open_bits).bit_count())
+        open_bits &= ~take
         best += 1
 
-    cheapest_visit = {}
-    sys.setrecursionlimit(10000)
+    cheapest_seen = {}
 
-    def estimate(remaining, room):
-        # Lower bound on the subsets still needed: the larger of the
-        # size bound and a packing bound, both with early exits.
-        need = -(-remaining.bit_count() // biggest)
-        if need > room:
-            return need
+    def lower_bound(remaining, room):
+        # Optimistic count of subsets still required: the size bound
+        # first, then a packing bound; both bail out early.
+        size_need = -(-remaining.bit_count() // widest)
+        if size_need > room:
+            return size_need
         packed = 0
         rest = remaining
         while rest:
@@ -73,62 +80,63 @@ def minimum_cover(universe_size, raw_masks):
             if packed > room:
                 return packed
             rest &= ~reach[low.bit_length() - 1]
-        return max(need, packed)
+        return max(size_need, packed)
 
-    def search(remaining, used):
+    def dfs(remaining, chosen):
         nonlocal best
         if remaining == 0:
-            best = used
+            best = chosen
             return
-        room = best - used - 1
-        if room < 0 or estimate(remaining, room) > room:
+        slack = best - chosen - 1
+        if slack < 0 or lower_bound(remaining, slack) > slack:
             return
-        if cheapest_visit.get(remaining, 1 << 30) <= used:
+        if cheapest_seen.get(remaining, 1 << 30) <= chosen:
             return
-        cheapest_visit[remaining] = used
-        for element in branch_order:
+        cheapest_seen[remaining] = chosen
+        for element in pick_order:
             if remaining >> element & 1:
                 break
-        options = holders[element]
+        options = contain[element]
         if len(options) == 1:
-            search(remaining & ~masks[options[0]], used + 1)
+            dfs(remaining & ~masks[options[0]], chosen + 1)
             return
-        options = sorted(
+        for idx in sorted(
             options, key=lambda i: -(masks[i] & remaining).bit_count()
-        )
-        for index in options:
-            search(remaining & ~masks[index], used + 1)
+        ):
+            dfs(remaining & ~masks[idx], chosen + 1)
 
-    search(full, 0)
+    dfs(target, 0)
     return best
 
 
 def main():
     input_dir = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    name = os.listdir(input_dir)[0]
-    tokens = list(map(int, open(os.path.join(input_dir, name), "rb").read().split()))
-    cursor = 0
-    batches = tokens[cursor]
-    cursor += 1
-    lines = []
-    for _ in range(batches):
-        universe_size = tokens[cursor]
-        subset_count = tokens[cursor + 1]
-        cursor += 2
+
+    entry = os.listdir(input_dir)[0]
+    data = list(map(int, open(os.path.join(input_dir, entry), "rb").read().split()))
+
+    pos = 0
+    cases = data[pos]
+    pos += 1
+    answers = []
+    for _ in range(cases):
+        universe_size, subset_count = data[pos], data[pos + 1]
+        pos += 2
         raw_masks = []
         for _ in range(subset_count):
-            size = tokens[cursor]
-            cursor += 1
+            size = data[pos]
+            pos += 1
             mask = 0
-            for element in tokens[cursor:cursor + size]:
+            for element in data[pos:pos + size]:
                 mask |= 1 << element
-            cursor += size
+            pos += size
             raw_masks.append(mask)
-        lines.append(str(minimum_cover(universe_size, raw_masks)))
-    out_name = name[:-3] + ".out" if name.endswith(".in") else name + ".out"
+        answers.append(str(smallest_cover(universe_size, raw_masks)))
+
+    out_name = entry[:-3] + ".out" if entry.endswith(".in") else entry + ".out"
     with open(os.path.join(output_dir, out_name), "w") as handle:
-        handle.write("\n".join(lines) + "\n")
+        handle.write("\n".join(answers) + "\n")
 
 
 if __name__ == "__main__":
